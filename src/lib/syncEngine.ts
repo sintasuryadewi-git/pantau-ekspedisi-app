@@ -713,6 +713,29 @@ export async function addMasterMappingRule(input: NewMappingInput) {
   return { ok: true, rowNumber: nextRow };
 }
 
+function parsePeriodeBulan(raw: string): number | null {
+  const s = (raw || '').trim().toLowerCase();
+  if (!s) return null;
+  const num = parseInt(s, 10);
+  if (!Number.isNaN(num) && num >= 1 && num <= 12) return num;
+  const map: Record<string, number> = {
+    jan: 1, feb: 2, mar: 3, apr: 4, mei: 5, may: 5, jun: 6, jul: 7,
+    agu: 8, agt: 8, aug: 8, sep: 9, okt: 10, oct: 10, nov: 11, des: 12, dec: 12,
+  };
+  return map[s.slice(0, 3)] ?? null;
+}
+
+function isInPeriode(isoDate: string, bulan: number | null, tahun: number | null): boolean {
+  if (!isoDate) return false;
+  const m = isoDate.match(/^(\d{4,5})-(\d{2})-(\d{2})/);
+  if (!m) return false;
+  const y = parseInt(m[1], 10);
+  const mo = parseInt(m[2], 10);
+  if (bulan !== null && mo !== bulan) return false;
+  if (tahun !== null && y !== tahun) return false;
+  return true;
+}
+
 export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
   const sheets = getSheetsClient();
   const targetId = getTargetSpreadsheetId();
@@ -743,6 +766,15 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
     const autoReverse = toBool(cfg.values.AUTO_REVERSE_POTONG);
     const requirePaid = toBool(cfg.values.REQUIRE_PAID_STATUS);
     const requireTglCair = toBool(cfg.values.REQUIRE_TGL_CAIR);
+    // Filter periode berdasarkan Tanggal Cair Transfer (opsional, dari tab CONFIG).
+    // Kosongkan kedua key ini untuk memproses semua periode.
+    const filterBulan = parsePeriodeBulan(cfg.values.FILTER_BULAN_CAIR || '');
+    const filterTahunRaw = (cfg.values.FILTER_TAHUN_CAIR || '').trim();
+    const filterTahun = /^\d{4}$/.test(filterTahunRaw) ? parseInt(filterTahunRaw, 10) : null;
+    const periodeActive = filterBulan !== null || filterTahun !== null;
+    const periodeLabel =
+      [(cfg.values.FILTER_BULAN_CAIR || '').trim(), filterTahunRaw].filter(Boolean).join(' ') ||
+      'periode';
 
     // 1. Baca Master & Existing Keys secara paralel
     const [picData, mapData, kodeTTMap, adaKeysRows, guKeysRows, potKeysRows, revKeysRows, topRows] =
@@ -868,6 +900,8 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
       else if (requireTglCair && !pTglCair.date)
         skipReason = pTglCair.badYear ? 'Typo Tahun Tgl Cair' : 'Belum ada Tanggal Cair Transfer';
       else if (net <= 0) skipReason = 'Nominal <= 0';
+      else if (periodeActive && !isInPeriode(pTglCair.isoDate, filterBulan, filterTahun))
+        skipReason = `Luar Periode (${periodeLabel})`;
 
       if (skipReason) {
         skipOut.push([

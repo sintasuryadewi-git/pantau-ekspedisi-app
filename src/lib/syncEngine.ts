@@ -757,6 +757,11 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
       .split(',')
       .map((s) => normKey(s))
       .filter(Boolean);
+    // Daftar kategori yang di-skip (blacklist, dari tab CONFIG: SKIP_CATEGORIES, pisah koma).
+    const skipCats = (cfg.values.SKIP_CATEGORIES || '')
+      .split(',')
+      .map((s) => normKey(s))
+      .filter(Boolean);
     const excKeywords = (cfg.values.EXCEPTION_KEYWORDS || '')
       .split(',')
       .map((s) => s.trim().toLowerCase())
@@ -895,6 +900,8 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
         skipReason = 'Baris contoh';
       else if (validCats.length > 0 && !validCats.includes(normKey(kategori)))
         skipReason = `Non-Kategori (${kategori || 'Kosong'})`;
+      else if (skipCats.length > 0 && skipCats.includes(normKey(kategori)))
+        skipReason = `Kategori Dikecualikan (${kategori})`;
       else if (requirePaid && verifikasi.toLowerCase() !== 'paid')
         skipReason = `Belum Paid (${verifikasi || 'Kosong'})`;
       else if (requireTglCair && !pTglCair.date)

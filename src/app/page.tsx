@@ -774,8 +774,10 @@ export default function HomePage() {
                     <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                       <tr>
                         <th className="p-3">No</th>
+                        <th className="p-3">Tgl Cair</th>
                         <th className="p-3">Cabang</th>
                         <th className="p-3">Vendor</th>
+                        <th className="p-3">Kode TT</th>
                         <th className="p-3">Kategori</th>
                         <th className="p-3 text-right">Total Bersih</th>
                         <th className="p-3">Verifikasi</th>
@@ -786,8 +788,10 @@ export default function HomePage() {
                       {dashboard.skips.map((s, idx) => (
                         <tr key={idx}>
                           <td className="p-3 text-slate-500">{s.noSumber}</td>
+                          <td className="p-3 text-slate-600">{s.tglCair || '-'}</td>
                           <td className="p-3">{s.cabang}</td>
                           <td className="p-3 font-medium">{s.vendor}</td>
+                          <td className="p-3 text-slate-600 tabular-nums">{s.kodeTT || '-'}</td>
                           <td className="p-3 text-slate-600">{s.kategori}</td>
                           <td className="p-3 text-right tabular-nums">{rp(s.totalBersih)}</td>
                           <td className="p-3">{s.verifikasi || '-'}</td>

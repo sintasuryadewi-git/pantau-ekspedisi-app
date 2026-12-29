@@ -5,6 +5,10 @@ export interface ParsedDate {
   isoDate: string;
   displayDate: string; // dd-MMM-yy
   badYear: boolean;
+  /** true jika tahun tidak tertulis di sumber dan diambil dari tanggal acuan (Tgl Transaksi/Pengajuan) */
+  yearInferred?: boolean;
+  /** true jika tanggal tidak mencantumkan tahun DAN tidak ada acuan untuk menebaknya */
+  yearMissing?: boolean;
 }
 
 export interface MappingRule {
@@ -88,7 +92,26 @@ function formatDateOutputs(d: Date, badYear: boolean): ParsedDate {
   };
 }
 
-export function parseDate(v: unknown): ParsedDate {
+const MONTH_MAP_ID: Record<string, number> = {
+  jan: 0, feb: 1, peb: 1, mar: 2, apr: 3, may: 4, mei: 4,
+  jun: 5, jul: 6, aug: 7, agu: 7, agt: 7, sep: 8, oct: 9, okt: 9,
+  nov: 10, dec: 11, des: 11,
+};
+
+/**
+ * Menentukan tahun untuk tanggal yang tidak mencantumkan tahun, berdasarkan tanggal acuan
+ * (biasanya Tgl Transaksi). Pencairan terjadi pada atau setelah transaksi, jadi bila bulannya
+ * jauh lebih kecil dari bulan acuan berarti sudah melewati pergantian tahun.
+ */
+function inferYear(monthIdx: number, ref: Date | null | undefined): number | null {
+  if (!ref || Number.isNaN(ref.getTime())) return null;
+  const refYear = ref.getFullYear();
+  const refMonth = ref.getMonth();
+  if (monthIdx < refMonth - 1) return refYear + 1;
+  return refYear;
+}
+
+export function parseDate(v: unknown, refDate?: Date | null): ParsedDate {
   if (v instanceof Date && !Number.isNaN(v.getTime())) {
     const y = v.getFullYear();
     return formatDateOutputs(v, y < 2020 || y > 2100);
@@ -138,9 +161,56 @@ export function parseDate(v: unknown): ParsedDate {
     }
   }
 
+  // Tanpa tahun, angka saja: "11/12", "1-12", bahkan rusak "11//12".
+  // Konvensi Indonesia: hari/bulan (BUKAN bulan/hari ala US).
+  const mNoYear = s.match(/^(\d{1,2})\s*[\/\-.]+\s*(\d{1,2})\s*$/);
+  if (mNoYear) {
+    const da = parseInt(mNoYear[1], 10);
+    const mo = parseInt(mNoYear[2], 10);
+    if (mo >= 1 && mo <= 12 && da >= 1 && da <= 31) {
+      const y = inferYear(mo - 1, refDate);
+      if (y === null) {
+        return { date: null, isoDate: '', displayDate: s, badYear: false, yearMissing: true };
+      }
+      return {
+        ...formatDateOutputs(new Date(Date.UTC(y, mo - 1, da)), y < 2020 || y > 2100),
+        yearInferred: true,
+      };
+    }
+  }
+
+  // Tanpa tahun, nama bulan: "18-Des", "5 Jan"
+  const mNoYearMon = s.match(/^(\d{1,2})[\s\/\-.]+([A-Za-z]{3,})\s*$/);
+  if (mNoYearMon) {
+    const da = parseInt(mNoYearMon[1], 10);
+    const mo = MONTH_MAP_ID[mNoYearMon[2].slice(0, 3).toLowerCase()];
+    if (mo !== undefined && da >= 1 && da <= 31) {
+      const y = inferYear(mo, refDate);
+      if (y === null) {
+        return { date: null, isoDate: '', displayDate: s, badYear: false, yearMissing: true };
+      }
+      return {
+        ...formatDateOutputs(new Date(Date.UTC(y, mo, da)), y < 2020 || y > 2100),
+        yearInferred: true,
+      };
+    }
+  }
+
   const d = new Date(s);
   if (!Number.isNaN(d.getTime())) {
     const y = d.getFullYear();
+    const hasExplicitYear = /\d{4}/.test(s);
+    // Jaring pengaman: JS memberi tahun default 2001 untuk teks tanpa tahun.
+    if (!hasExplicitYear && (y < 2020 || y > 2100)) {
+      const inferred = inferYear(d.getMonth(), refDate);
+      if (inferred === null) {
+        return { date: null, isoDate: '', displayDate: s, badYear: false, yearMissing: true };
+      }
+      return {
+        ...formatDateOutputs(new Date(Date.UTC(inferred, d.getMonth(), d.getDate())), false),
+        yearInferred: true,
+      };
+    }
     return formatDateOutputs(d, y < 2020 || y > 2100);
   }
   return { date: null, isoDate: '', displayDate: '', badYear: false };

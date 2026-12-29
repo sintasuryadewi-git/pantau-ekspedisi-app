@@ -853,6 +853,7 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
     const skipOut: (string | number)[][] = [];
     let dupCount = 0;
     let scannedCount = 0;
+    let yearInferredCount = 0;
 
     const getVal = (row: unknown[], key: string): string => {
       const idx = col[key];
@@ -874,8 +875,13 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
       const pic = getVal(row, 'nama pic');
       const noDok = getVal(row, 'no. dokumen / resi / nota');
       const verifikasi = getVal(row, 'verifikasi finance');
-      const pTglCair = parseDate(getVal(row, 'tanggal cair transfer'));
       const pTglTrans = parseDate(getVal(row, 'tgl transaksi'));
+      const pTglAju = parseDate(getVal(row, 'tgl pengajuan'));
+      // Banyak baris menulis Tanggal Cair Transfer tanpa tahun (mis. "11/12").
+      // Tahunnya diambil dari Tgl Transaksi, lalu Tgl Pengajuan sebagai cadangan.
+      const refTahunCair = pTglTrans.date || pTglAju.date || null;
+      const pTglCair = parseDate(getVal(row, 'tanggal cair transfer'), refTahunCair);
+      if (pTglCair.yearInferred) yearInferredCount++;
       const kodeTT = normKodeTT(getVal(row, 'kode tt'));
       const existingSourceId = wbIdCol !== undefined ? String(row[wbIdCol] ?? '').trim() : '';
 
@@ -905,7 +911,11 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
       else if (requirePaid && verifikasi.toLowerCase() !== 'paid')
         skipReason = `Belum Paid (${verifikasi || 'Kosong'})`;
       else if (requireTglCair && !pTglCair.date)
-        skipReason = pTglCair.badYear ? 'Typo Tahun Tgl Cair' : 'Belum ada Tanggal Cair Transfer';
+        skipReason = pTglCair.yearMissing
+          ? 'Tgl Cair tanpa tahun & tidak ada acuan Tgl Transaksi/Pengajuan'
+          : pTglCair.badYear
+          ? 'Typo Tahun Tgl Cair'
+          : 'Belum ada Tanggal Cair Transfer';
       else if (net <= 0) skipReason = 'Nominal <= 0';
       else if (periodeActive && !isInPeriode(pTglCair.isoDate, filterBulan, filterTahun))
         skipReason = `Luar Periode (${periodeLabel})`;
@@ -1190,6 +1200,7 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
         rev: revOut.length,
         skip: skipOut.length,
         dup: dupCount,
+        tahunDariAcuan: yearInferredCount,
       },
     };
   } catch (err) {

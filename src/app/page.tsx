@@ -72,6 +72,8 @@ export default function HomePage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [processing, setProcessing] = useState<boolean>(false);
+  const [resetArmed, setResetArmed] = useState<boolean>(false);
+  const [resetting, setResetting] = useState<boolean>(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Review drafts
@@ -210,6 +212,25 @@ export default function HomePage() {
       setToast({ type: 'ok', text: `Pengaturan ${key} diperbarui menjadi ${value ? 'YA' : 'TIDAK'}.` });
     } catch (err) {
       setToast({ type: 'err', text: err instanceof Error ? err.message : 'Gagal mengubah config.' });
+    }
+  };
+
+  const handleReset = async () => {
+    setResetting(true);
+    setToast(null);
+    try {
+      const res = await apiFetch('/api/reset', {
+        method: 'POST',
+        body: JSON.stringify({ includeLog: false }),
+      });
+      setDashboard(res.dashboard);
+      initDrafts(res.dashboard.reviews || []);
+      setToast({ type: 'ok', text: `Reset selesai — ${res.summaryText}` });
+      setResetArmed(false);
+    } catch (err) {
+      setToast({ type: 'err', text: err instanceof Error ? err.message : 'Reset data gagal.' });
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -531,6 +552,42 @@ export default function HomePage() {
                     </div>
                     <div className="mt-4 pt-3 border-t border-slate-100 text-xs text-slate-500">
                       Sync terakhir: <strong>{dashboard.config.lastSyncAt}</strong> — {dashboard.config.lastSyncStatus}
+                    </div>
+                    <div className="mt-4 pt-3 border-t border-rose-100">
+                      <div className="text-xs font-bold text-rose-700 mb-1">Zona Berbahaya</div>
+                      <p className="text-[11px] text-slate-500 mb-2 leading-relaxed">
+                        Mengosongkan semua baris di tab ADA DATA, NON DATA GU, NON DATA POTONG, REVIEW &amp; FLAG,
+                        dan DI-SKIP, lalu mereset nomor ID PE ke 1. Master Mapping, tab CONFIG, dan file sumber
+                        tidak disentuh. Setelah reset, jalankan Sync untuk menarik ulang dari awal.
+                      </p>
+                      {!resetArmed ? (
+                        <button
+                          onClick={() => setResetArmed(true)}
+                          className="text-xs font-semibold px-3 py-2 rounded-lg border border-rose-300 text-rose-700 hover:bg-rose-50"
+                        >
+                          Reset Semua Data
+                        </button>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs text-rose-700 font-semibold">
+                            Yakin? Data hasil akan dihapus permanen.
+                          </span>
+                          <button
+                            onClick={handleReset}
+                            disabled={resetting}
+                            className="text-xs font-semibold px-3 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white"
+                          >
+                            {resetting ? 'Mereset...' : 'Ya, Reset Sekarang'}
+                          </button>
+                          <button
+                            onClick={() => setResetArmed(false)}
+                            disabled={resetting}
+                            className="text-xs px-3 py-2 rounded-lg border border-slate-300 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

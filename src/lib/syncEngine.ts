@@ -1415,3 +1415,77 @@ export async function processReviewDecisions(decisions: ReviewDecision[], userLa
     summaryText: `Approved: ${approved} baris | Di-Skip: ${skipped} baris.`,
   };
 }
+
+export interface ResetResult {
+  ok: true;
+  cleared: {
+    adaData: number;
+    nonDataGu: number;
+    nonDataPotong: number;
+    review: number;
+    skip: number;
+    log: number;
+  };
+  total: number;
+  summaryText: string;
+}
+
+/**
+ * Mengosongkan seluruh data hasil di spreadsheet target (baris 2 ke bawah) lalu
+ * mereset NEXT_ID_SEQ ke 1, supaya sync berikutnya mulai benar-benar dari awal.
+ * Header (baris 1), tab CONFIG, Master Mapping, dan file sumber TIDAK disentuh.
+ */
+export async function resetAllData(includeLog = false): Promise<ResetResult> {
+  const sheets = getSheetsClient();
+  const targetId = getTargetSpreadsheetId();
+  const cfg = await loadConfig(sheets, targetId);
+  const nowStr = getWibTimestamp();
+
+  const [adaRows, guRows, potRows, revRows, skipRows, logRows] = await Promise.all([
+    getSheetValues(sheets, targetId, `${quoteSheetName(TABS.ADA_DATA)}!A2:A`, 'UNFORMATTED_VALUE'),
+    getSheetValues(sheets, targetId, `${quoteSheetName(TABS.ND_GU)}!A2:A`, 'UNFORMATTED_VALUE'),
+    getSheetValues(sheets, targetId, `${quoteSheetName(TABS.ND_POTONG)}!A2:A`, 'UNFORMATTED_VALUE'),
+    getSheetValues(sheets, targetId, `${quoteSheetName(TABS.REVIEW)}!B2:B`, 'UNFORMATTED_VALUE'),
+    getSheetValues(sheets, targetId, `${quoteSheetName(TABS.SKIP)}!B2:B`, 'UNFORMATTED_VALUE'),
+    getSheetValues(sheets, targetId, `${quoteSheetName(TABS.LOG)}!A2:A`, 'UNFORMATTED_VALUE'),
+  ]);
+
+  const cleared = {
+    adaData: adaRows.length,
+    nonDataGu: guRows.length,
+    nonDataPotong: potRows.length,
+    review: revRows.length,
+    skip: skipRows.length,
+    log: includeLog ? logRows.length : 0,
+  };
+
+  await clearSheetDataRows(sheets, targetId, TABS.ADA_DATA, 'Y');
+  await clearSheetDataRows(sheets, targetId, TABS.ND_GU, 'W');
+  await clearSheetDataRows(sheets, targetId, TABS.ND_POTONG, 'Y');
+  await clearSheetDataRows(sheets, targetId, TABS.REVIEW, 'X');
+  await clearSheetDataRows(sheets, targetId, TABS.SKIP, 'M');
+  if (includeLog) {
+    await clearSheetDataRows(sheets, targetId, TABS.LOG, 'M');
+  }
+
+  await updateConfigValues(sheets, targetId, cfg, {
+    NEXT_ID_SEQ: 1,
+    LAST_SYNC_AT: nowStr,
+    LAST_SYNC_STATUS: 'RESET DATA - semua tab output dikosongkan',
+  });
+
+  const total =
+    cleared.adaData +
+    cleared.nonDataGu +
+    cleared.nonDataPotong +
+    cleared.review +
+    cleared.skip +
+    cleared.log;
+
+  return {
+    ok: true,
+    cleared,
+    total,
+    summaryText: `${total} baris dihapus (ADA DATA ${cleared.adaData}, NON DATA GU ${cleared.nonDataGu}, NON DATA POTONG ${cleared.nonDataPotong}, REVIEW ${cleared.review}, DI-SKIP ${cleared.skip}${includeLog ? `, LOG ${cleared.log}` : ''}). NEXT_ID_SEQ direset ke 1.`,
+  };
+}

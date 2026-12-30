@@ -13,12 +13,55 @@ import {
   Search,
   Settings2,
   SkipForward,
+  Upload,
+  UserCheck,
 } from 'lucide-react';
 import { BASIS_OPTIONS, JENIS_OPTIONS, POLA_BAYAR_OPTIONS, TAB_TARGET_OPTIONS, ToggleKey } from '@/lib/constants';
 import { computeTaxPreview, reverseGross } from '@/lib/logic';
 import type { DashboardPayload, ReviewItem } from '@/lib/syncEngine';
 
-type ActiveTab = 'overview' | 'review' | 'skip' | 'masters' | 'logs';
+type ActiveTab = 'overview' | 'review' | 'skip' | 'masters' | 'namatf' | 'logs';
+
+interface PerubahanNamaTF {
+  tab: string;
+  baris: number;
+  kodeTT: string;
+  namaSekarang: string;
+  namaBaru: string;
+  keterangan: string;
+  alasan: 'kosong' | 'beda';
+}
+
+interface LewatNamaTF {
+  tab: string;
+  baris: number;
+  kodeTT: string;
+  namaSekarang: string;
+  sebab: 'tt_kosong' | 'tt_tidak_ada_di_file' | 'tanpa_nama_di_file';
+}
+
+interface HasilNamaTF {
+  mode: 'preview' | 'apply';
+  kodeTtDiFile: number;
+  tanpaNamaDiFile: number;
+  barisDiperiksa: number;
+  sudahCocok: number;
+  akanDiubah: number;
+  dilewati: number;
+  headerBaris: number;
+  kolomKodeTT: number;
+  kolomKeterangan: number;
+  diterapkan?: number;
+  perubahan?: PerubahanNamaTF[];
+  perubahanDipotong?: boolean;
+  lewat?: LewatNamaTF[];
+}
+
+const SEBAB_LABEL: Record<LewatNamaTF['sebab'], string> = {
+  tt_kosong: 'Kode TT masih kosong di sheet',
+  tt_tidak_ada_di_file: 'Kode TT tidak ada di file laporan',
+  tanpa_nama_di_file: 'Keterangan di file tidak memuat nama',
+};
 
 interface EditDraft {
   namaEkspedisi: string;
@@ -74,6 +117,12 @@ export default function HomePage() {
   const [processing, setProcessing] = useState<boolean>(false);
   const [resetArmed, setResetArmed] = useState<boolean>(false);
   const [resetting, setResetting] = useState<boolean>(false);
+
+  // Nama TF dari laporan TT bank
+  const [ttFile, setTtFile] = useState<File | null>(null);
+  const [ttBusy, setTtBusy] = useState<boolean>(false);
+  const [ttHasil, setTtHasil] = useState<HasilNamaTF | null>(null);
+  const [ttBlankSaja, setTtBlankSaja] = useState<boolean>(false);
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Review drafts
@@ -101,7 +150,11 @@ export default function HomePage() {
   const apiFetch = useCallback(
     async (url: string, init?: RequestInit) => {
       const headers = new Headers(init?.headers || {});
-      if (init?.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+      const bodyFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+      // FormData harus membiarkan browser menyusun Content-Type beserta boundary-nya.
+      if (init?.body && !bodyFormData && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
       const storedPin = pin || (typeof window !== 'undefined' ? sessionStorage.getItem('pe_pin') || '' : '');
       if (storedPin) headers.set('x-app-pin', storedPin);
       const res = await fetch(url, { ...init, headers, cache: 'no-store' });
@@ -231,6 +284,41 @@ export default function HomePage() {
       setToast({ type: 'err', text: err instanceof Error ? err.message : 'Reset data gagal.' });
     } finally {
       setResetting(false);
+    }
+  };
+
+  const jalankanNamaTf = async (mode: 'preview' | 'apply') => {
+    if (!ttFile) {
+      setToast({ type: 'err', text: 'Pilih dulu file laporan TT bank.' });
+      return;
+    }
+    setTtBusy(true);
+    setToast(null);
+    try {
+      const fd = new FormData();
+      fd.append('file', ttFile);
+      fd.append('mode', mode);
+      fd.append('isiBlankSaja', ttBlankSaja ? 'true' : 'false');
+      const res = (await apiFetch('/api/nama-tf', { method: 'POST', body: fd })) as HasilNamaTF & {
+        ok: boolean;
+      };
+      setTtHasil(res);
+      if (mode === 'apply') {
+        setToast({
+          type: 'ok',
+          text: `Nama TF diperbarui — ${res.diterapkan ?? 0} baris diubah, ${res.sudahCocok} sudah sesuai.`,
+        });
+        await loadDashboard();
+      } else {
+        setToast({
+          type: 'ok',
+          text: `Pratinjau siap — ${res.akanDiubah} baris akan diubah dari ${res.barisDiperiksa} baris.`,
+        });
+      }
+    } catch (err) {
+      setToast({ type: 'err', text: err instanceof Error ? err.message : 'Proses Nama TF gagal.' });
+    } finally {
+      setTtBusy(false);
     }
   };
 
@@ -415,6 +503,7 @@ export default function HomePage() {
             },
             { id: 'skip', label: `Di-Skip (${dashboard?.counts.skipped ?? 0})`, icon: SkipForward },
             { id: 'masters', label: 'Master Mapping', icon: Database },
+            { id: 'namatf', label: 'Nama TF', icon: UserCheck },
             { id: 'logs', label: 'Log Sync', icon: History },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -1038,6 +1127,216 @@ export default function HomePage() {
                       </table>
                     </div>
                   </div>
+                )}
+              </div>
+            )}
+
+            {/* NAMA TF TAB */}
+            {activeTab === 'namatf' && (
+              <div className="space-y-4">
+                <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-4 sm:p-5">
+                  <div className="flex items-start gap-3">
+                    <div className="p-2 rounded-xl bg-emerald-50 text-emerald-600 shrink-0">
+                      <UserCheck className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="font-bold text-sm text-slate-900">
+                        Isi Nama TF dari Laporan TT Bank
+                      </div>
+                      <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                        Unggah laporan TT keluar dari bank (.xlsx atau .csv). Nama penerima
+                        transfer diambil dari tulisan HURUF KAPITAL di akhir kolom Keterangan,
+                        lalu dicocokkan ke tiap baris berdasarkan Kode TT. File harus punya
+                        kolom <b>Kode TT</b> dan <b>Keterangan</b>.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        File laporan TT
+                      </label>
+                      <input
+                        type="file"
+                        accept=".xlsx,.csv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv"
+                        onChange={(e) => {
+                          setTtFile(e.target.files?.[0] || null);
+                          setTtHasil(null);
+                        }}
+                        className="block w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-slate-100 file:text-slate-700 hover:file:bg-slate-200 cursor-pointer border border-slate-200 rounded-lg p-1.5"
+                      />
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => jalankanNamaTf('preview')}
+                        disabled={ttBusy || !ttFile}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold disabled:opacity-40 hover:bg-slate-800 transition"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        {ttBusy ? 'Memproses…' : 'Pratinjau'}
+                      </button>
+                      <button
+                        onClick={() => jalankanNamaTf('apply')}
+                        disabled={ttBusy || !ttHasil || (ttHasil?.akanDiubah ?? 0) === 0}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold disabled:opacity-40 hover:bg-emerald-700 transition"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Terapkan
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="mt-3 flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ttBlankSaja}
+                      onChange={(e) => {
+                        setTtBlankSaja(e.target.checked);
+                        setTtHasil(null);
+                      }}
+                      className="rounded border-slate-300"
+                    />
+                    Hanya isi Nama TF yang masih kosong (jangan timpa yang sudah terisi)
+                  </label>
+                </div>
+
+                {ttHasil && (
+                  <>
+                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                      {[
+                        { label: 'Kode TT di file', value: ttHasil.kodeTtDiFile, tone: 'slate' },
+                        { label: 'Baris diperiksa', value: ttHasil.barisDiperiksa, tone: 'slate' },
+                        { label: 'Sudah sesuai', value: ttHasil.sudahCocok, tone: 'emerald' },
+                        {
+                          label: ttHasil.mode === 'apply' ? 'Diubah' : 'Akan diubah',
+                          value: ttHasil.mode === 'apply' ? ttHasil.diterapkan ?? 0 : ttHasil.akanDiubah,
+                          tone: 'amber',
+                        },
+                      ].map((k) => (
+                        <div
+                          key={k.label}
+                          className="bg-white border border-slate-200 rounded-xl p-3 shadow-sm"
+                        >
+                          <div className="text-[11px] text-slate-500 font-medium">{k.label}</div>
+                          <div
+                            className={`text-2xl font-bold mt-0.5 ${
+                              k.tone === 'emerald'
+                                ? 'text-emerald-600'
+                                : k.tone === 'amber'
+                                  ? 'text-amber-600'
+                                  : 'text-slate-900'
+                            }`}
+                          >
+                            {k.value}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="text-[11px] text-slate-500">
+                      Header terbaca di baris {ttHasil.headerBaris} — Kode TT di kolom{' '}
+                      {ttHasil.kolomKodeTT}, Keterangan di kolom {ttHasil.kolomKeterangan}.
+                      {ttHasil.tanpaNamaDiFile > 0 &&
+                        ` ${ttHasil.tanpaNamaDiFile} baris file tidak memuat nama (mutasi internal bank).`}
+                    </div>
+
+                    {(ttHasil.perubahan?.length ?? 0) > 0 && (
+                      <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+                        <div className="p-4 border-b border-slate-200 font-bold text-sm text-slate-900">
+                          {ttHasil.mode === 'apply' ? 'Yang Sudah Diubah' : 'Yang Akan Diubah'}{' '}
+                          ({ttHasil.perubahan?.length})
+                          {ttHasil.perubahanDipotong && (
+                            <span className="font-normal text-slate-500"> — 500 pertama</span>
+                          )}
+                        </div>
+                        <div className="overflow-x-auto max-h-[28rem]">
+                          <table className="w-full text-xs">
+                            <thead className="bg-slate-50 sticky top-0">
+                              <tr className="text-left text-slate-600">
+                                <th className="px-3 py-2 font-semibold">Tab</th>
+                                <th className="px-3 py-2 font-semibold">Baris</th>
+                                <th className="px-3 py-2 font-semibold">Kode TT</th>
+                                <th className="px-3 py-2 font-semibold">Sebelum</th>
+                                <th className="px-3 py-2 font-semibold">Sesudah</th>
+                                <th className="px-3 py-2 font-semibold">Keterangan Bank</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {ttHasil.perubahan?.map((p, i) => (
+                                <tr key={`${p.tab}-${p.baris}-${i}`} className="hover:bg-slate-50">
+                                  <td className="px-3 py-2 whitespace-nowrap text-slate-500">
+                                    {p.tab.replace(' - GU + POTONG', '').replace('NON DATA - ', 'ND ')}
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-500">{p.baris}</td>
+                                  <td className="px-3 py-2 font-mono text-slate-700">{p.kodeTT}</td>
+                                  <td className="px-3 py-2">
+                                    {p.namaSekarang ? (
+                                      <span className="text-rose-600 line-through">
+                                        {p.namaSekarang}
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400 italic">kosong</span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2 font-semibold text-emerald-700">
+                                    {p.namaBaru}
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-500 max-w-md truncate" title={p.keterangan}>
+                                    {p.keterangan}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {(ttHasil.lewat?.length ?? 0) > 0 && (
+                      <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
+                        <div className="p-4 border-b border-slate-200 font-bold text-sm text-slate-900">
+                          Dilewati ({ttHasil.dilewati})
+                          <span className="font-normal text-slate-500"> — perlu dicek manual</span>
+                        </div>
+                        <div className="overflow-x-auto max-h-80">
+                          <table className="w-full text-xs">
+                            <thead className="bg-slate-50 sticky top-0">
+                              <tr className="text-left text-slate-600">
+                                <th className="px-3 py-2 font-semibold">Tab</th>
+                                <th className="px-3 py-2 font-semibold">Baris</th>
+                                <th className="px-3 py-2 font-semibold">Kode TT</th>
+                                <th className="px-3 py-2 font-semibold">Nama TF Sekarang</th>
+                                <th className="px-3 py-2 font-semibold">Sebab</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {ttHasil.lewat?.map((l, i) => (
+                                <tr key={`${l.tab}-${l.baris}-${i}`} className="hover:bg-slate-50">
+                                  <td className="px-3 py-2 whitespace-nowrap text-slate-500">
+                                    {l.tab.replace(' - GU + POTONG', '').replace('NON DATA - ', 'ND ')}
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-500">{l.baris}</td>
+                                  <td className="px-3 py-2 font-mono text-slate-700">
+                                    {l.kodeTT || '—'}
+                                  </td>
+                                  <td className="px-3 py-2 text-slate-700">{l.namaSekarang || '—'}</td>
+                                  <td className="px-3 py-2 text-amber-700">{SEBAB_LABEL[l.sebab]}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    )}
+
+                    {ttHasil.akanDiubah === 0 && ttHasil.mode === 'preview' && (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-sm text-emerald-800 flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        Semua Nama TF sudah sesuai dengan laporan bank — tidak ada yang perlu diubah.
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}

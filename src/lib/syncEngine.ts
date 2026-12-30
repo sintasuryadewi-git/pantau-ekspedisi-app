@@ -891,7 +891,11 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
         normKey(cabang),
         normKey(vendor),
         String(net),
-        normKey(noDok).slice(0, 25),
+        // .trim() wajib: pemotongan 25 karakter bisa menyisakan spasi di ujung,
+        // sedangkan kunci yang dibaca ulang dari sheet selalu di-trim. Tanpa ini
+        // baris yang resinya berspasi tepat di karakter ke-25 lolos dari
+        // pemeriksaan duplikat dan tersalin ulang setiap sinkronisasi.
+        normKey(noDok).slice(0, 25).trim(),
       ].join('|');
 
       if (existingKeys.has(sourceKey) || (existingSourceId && existingIds.has(existingSourceId))) {

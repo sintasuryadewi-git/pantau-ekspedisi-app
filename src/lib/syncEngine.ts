@@ -713,6 +713,38 @@ export async function addMasterMappingRule(input: NewMappingInput) {
   return { ok: true, rowNumber: nextRow };
 }
 
+/**
+ * Nilai resi yang sebenarnya bukan nomor resi — dipakai PIC sebagai pengisi
+ * sementara. Tidak boleh dipakai menilai dua baris sebagai transaksi yang sama,
+ * karena dua pengiriman berbeda bisa sama-sama berisi "-".
+ */
+const RESI_PLACEHOLDER = new Set(['', '-', '--', '.', 'N/A', 'NA', 'NIHIL', 'TIDAK ADA']);
+
+export function resiNyata(resi: string): boolean {
+  const s = normKey(resi);
+  if (RESI_PLACEHOLDER.has(s)) return false;
+  // Minimal ada satu huruf/angka dan panjangnya masuk akal sebagai nomor resi.
+  return s.length >= 4 && /[A-Z0-9]/.test(s);
+}
+
+/**
+ * Menyusun kunci transaksi dari potongan Cabang|Vendor|Nominal|Resi.
+ * Sengaja TIDAK memuat No baris sumber maupun tanggal, supaya dua entri berbeda
+ * atas satu transaksi yang sama tetap menghasilkan kunci yang identik.
+ */
+export function bizKey(cabang: string, vendor: string, net: number | string, resi: string): string {
+  return [normKey(cabang), normKey(vendor), String(net), normKey(resi).slice(0, 25).trim()].join('|');
+}
+
+/** Mengambil kunci transaksi dari SOURCE KEY yang tersimpan di sheet. */
+export function bizKeyDariSourceKey(sourceKey: string): string {
+  const seg = (sourceKey || '').split('|');
+  if (seg.length < 6) return '';
+  const resi = seg.slice(5).join('|'); // resi bisa memuat '|' meski jarang
+  if (!resiNyata(resi)) return '';
+  return bizKey(seg[2], seg[3], seg[4], resi);
+}
+
 function parsePeriodeBulan(raw: string): number | null {
   const s = (raw || '').trim().toLowerCase();
   if (!s) return null;
@@ -796,12 +828,21 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
 
     const existingKeys = new Set<string>();
     const existingIds = new Set<string>();
+
+    // Kunci TRANSAKSI (tanpa No baris sumber & tanpa tanggal): Cabang|Vendor|Nominal|Resi.
+    // Sheet sumber bersifat append-only demi audit trail, sehingga satu transaksi
+    // yang sama bisa diinput dua kali oleh orang berbeda dengan No berbeda. SOURCE KEY
+    // memuat No, jadi kedua baris itu tampak berbeda dan keduanya ikut terkonversi —
+    // membuat nominalnya terhitung dua kali. Peta ini mengenali pasangan tersebut.
+    const existingBiz = new Map<string, string>();
     [adaKeysRows, guKeysRows, potKeysRows, revKeysRows].forEach((rows) => {
       rows.forEach((r) => {
         const id = String(r[0] ?? '').trim();
         const k = String(r[1] ?? '').trim();
         if (id) existingIds.add(id);
         if (k) existingKeys.add(k);
+        const biz = bizKeyDariSourceKey(k);
+        if (biz && !existingBiz.has(biz)) existingBiz.set(biz, id || '(tanpa ID)');
       });
     });
 
@@ -923,6 +964,14 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
       else if (net <= 0) skipReason = 'Nominal <= 0';
       else if (periodeActive && !isInPeriode(pTglCair.isoDate, filterBulan, filterTahun))
         skipReason = `Luar Periode (${periodeLabel})`;
+
+      // Duplikat TRANSAKSI: baris lain dengan Cabang+Vendor+Nominal+Resi yang sama
+      // sudah terkonversi, hanya No baris sumbernya berbeda. Diperiksa paling akhir
+      // supaya baris yang memang belum layak konversi tidak salah dilabeli duplikat.
+      const kunciBiz = resiNyata(noDok) ? bizKey(cabang, vendor, net, noDok) : '';
+      if (!skipReason && kunciBiz && existingBiz.has(kunciBiz)) {
+        skipReason = `Duplikat transaksi — sudah terkonversi sebagai ${existingBiz.get(kunciBiz)}`;
+      }
 
       if (skipReason) {
         skipOut.push([
@@ -1099,6 +1148,9 @@ export async function runLiveSync(trigger: string, userLabel = 'vercel-web') {
 
       existingKeys.add(sourceKey);
       existingIds.add(idPE);
+      // Daftarkan kunci transaksinya supaya entri kembar berikutnya — baik dalam
+      // sinkronisasi ini maupun yang berikutnya — langsung dikenali.
+      if (kunciBiz && !existingBiz.has(kunciBiz)) existingBiz.set(kunciBiz, idPE);
     }
 
     // 3. Tulis output ke 3 tab target
